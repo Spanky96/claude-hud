@@ -8,4 +8,8 @@
  * report mismatches in future Claude Code versions.
  */
 export declare const AUTOCOMPACT_BUFFER_PERCENT = 0.165;
+/** 5-hour subscriber usage window (ms). Used by usage rendering + waterline. */
+export declare const FIVE_HOUR_WINDOW_MS: number;
+/** 7-day subscriber usage window (ms). */
+export declare const SEVEN_DAY_WINDOW_MS: number;
 //# sourceMappingURL=constants.d.ts.map

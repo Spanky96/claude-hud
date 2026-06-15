@@ -2,17 +2,62 @@ import type { RenderContext } from "../../types.js";
 import { isLimitReached } from "../../types.js";
 import type { MessageKey } from "../../i18n/types.js";
 import { shouldHideUsage } from "../../stdin.js";
-import { critical, label, getQuotaColor, quotaBar, RESET } from "../colors.js";
+import { critical, label, computeWaterlinePercent, getUsageColor, quotaBarWithWaterline, WATERLINE_TRIANGLE, WATERLINE_TRIANGLE_ANSI, RESET } from "../colors.js";
 import { getAdaptiveBarWidth } from "../../utils/terminal.js";
 import { t } from "../../i18n/index.js";
-import { progressLabel } from "./label-align.js";
+import { progressLabel, _plainTextWidth } from "./label-align.js";
 import type { TimeFormatMode, UsageValueMode } from "../../config.js";
 import { formatResetTime } from "../format-reset-time.js";
+import { FIVE_HOUR_WINDOW_MS, SEVEN_DAY_WINDOW_MS } from "../../constants.js";
 
-const FIVE_HOUR_WINDOW_MS = 5 * 60 * 60 * 1000;
-const SEVEN_DAY_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+const ANSI_STRIP_RE = /\x1b\[[0-9;]*m/g;
 
-export function renderUsageLine(
+function visualWidth(str: string): number {
+  return _plainTextWidth(str.replace(ANSI_STRIP_RE, ''));
+}
+
+/**
+ * Build a second line holding one or two solid triangles pointing up at the
+ * waterline position(s) of the 5h (and optionally weekly) bar(s). Drawn on
+ * its own line below the bar so it never hits the per-cell gap that
+ * bar-internal markers do. Returns null when no waterline is available.
+ */
+function buildWaterlineTriangleLine(opts: {
+  tierLabel: string | null | undefined;
+  fiveHourPrefix: string;
+  fiveHourWaterline: number | null;
+  weeklyPrefix: string | null;
+  weeklyWaterline: number | null;
+  barWidth: number;
+}): string | null {
+  const { tierLabel, fiveHourPrefix, fiveHourWaterline, weeklyPrefix, weeklyWaterline, barWidth } = opts;
+  if (barWidth <= 0) return null;
+  const tierWidth = tierLabel ? tierLabel.length + 3 : 0; // "(<label> "
+
+  const cols: number[] = [];
+  if (fiveHourWaterline !== null && Number.isFinite(fiveHourWaterline)) {
+    const cell = Math.round((Math.min(100, Math.max(0, fiveHourWaterline)) / 100) * barWidth);
+    cols.push(tierWidth + visualWidth(fiveHourPrefix) + cell);
+  }
+  if (weeklyPrefix !== null && weeklyWaterline !== null && Number.isFinite(weeklyWaterline)) {
+    const cell = Math.round((Math.min(100, Math.max(0, weeklyWaterline)) / 100) * barWidth);
+    cols.push(tierWidth + visualWidth(weeklyPrefix) + cell);
+  }
+  if (cols.length === 0) return null;
+
+  cols.sort((a, b) => a - b);
+  let line = '';
+  let pos = 0;
+  for (const col of cols) {
+    if (col < pos) continue; // overlapping triangles — keep the first
+    line += ' '.repeat(col - pos);
+    line += `${WATERLINE_TRIANGLE_ANSI}${WATERLINE_TRIANGLE}${RESET}`;
+    pos = col + 1;
+  }
+  return line;
+}
+
+function computeUsageLine(
   ctx: RenderContext,
   alignLabels = false,
 ): string | null {
@@ -123,26 +168,43 @@ export function renderUsageLine(
     usageValueMode,
   });
 
-  if (sevenDay !== null && sevenDay >= sevenDayThreshold) {
-    const sevenDayPart = formatUsageWindowPart({
-      label: t("label.weekly"),
-      labelKey: "label.weekly",
-      percent: sevenDay,
-      resetAt: ctx.usageData.sevenDayResetAt,
-      windowMs: SEVEN_DAY_WINDOW_MS,
-      colors,
-      usageBarEnabled,
-      barWidth,
-      timeFormat,
-      showResetLabel,
-      forceLabel: true,
-      alignLabels,
-      usageValueMode,
-    });
-    return appendBalance(`${usageLabel} ${fiveHourPart} | ${sevenDayPart}`, balanceLabel);
-  }
+  const fiveHourWaterline = computeWaterlinePercent(ctx.usageData.fiveHourResetAt, FIVE_HOUR_WINDOW_MS);
+  const showWeekly = sevenDay !== null && sevenDay >= sevenDayThreshold;
+  const weeklyWaterline = showWeekly
+    ? computeWaterlinePercent(ctx.usageData.sevenDayResetAt, SEVEN_DAY_WINDOW_MS)
+    : null;
+  const sevenDayPart = showWeekly
+    ? formatUsageWindowPart({
+        label: t("label.weekly"),
+        labelKey: "label.weekly",
+        percent: sevenDay,
+        resetAt: ctx.usageData.sevenDayResetAt,
+        windowMs: SEVEN_DAY_WINDOW_MS,
+        colors,
+        usageBarEnabled,
+        barWidth,
+        timeFormat,
+        showResetLabel,
+        forceLabel: true,
+        alignLabels,
+        usageValueMode,
+      })
+    : "";
 
-  return appendBalance(`${usageLabel} ${fiveHourPart}`, balanceLabel);
+  const baseLine = showWeekly
+    ? appendBalance(`${usageLabel} ${fiveHourPart} | ${sevenDayPart}`, balanceLabel)
+    : appendBalance(`${usageLabel} ${fiveHourPart}`, balanceLabel);
+
+  const triangle = buildWaterlineTriangleLine({
+    tierLabel: ctx.usageData?.tierLabel,
+    fiveHourPrefix: `${usageLabel} `,
+    fiveHourWaterline,
+    weeklyPrefix: showWeekly ? `${usageLabel} ${fiveHourPart} | ${progressLabel("label.weekly", colors, alignLabels)} ` : null,
+    weeklyWaterline,
+    barWidth,
+  });
+
+  return triangle ? `${baseLine}\n${triangle}` : baseLine;
 }
 
 function appendBalance(line: string, balanceLabel: string | null): string {
@@ -158,7 +220,8 @@ function formatCompactWindowPart(
   colors?: RenderContext["config"]["colors"],
   usageValueMode: UsageValueMode = 'percent',
 ): string {
-  const usageDisplay = formatUsagePercent(percent, colors, usageValueMode);
+  const waterline = computeWaterlinePercent(resetAt, windowMs);
+  const usageDisplay = formatUsagePercent(percent, colors, usageValueMode, waterline);
   const reset = formatWindowTime(resetAt, windowMs, timeFormat);
   const styledLabel = label(`${windowLabel}:`, colors);
   return reset
@@ -170,11 +233,12 @@ function formatUsagePercent(
   percent: number | null,
   colors?: RenderContext["config"]["colors"],
   mode: UsageValueMode = 'percent',
+  waterline: number | null = null,
 ): string {
   if (percent === null) {
     return label("--", colors);
   }
-  const color = getQuotaColor(percent, colors);
+  const color = getUsageColor(percent, waterline, colors);
   const displayPercent = mode === 'remaining' ? Math.max(0, 100 - percent) : percent;
   return `${color}${displayPercent}%${RESET}`;
 }
@@ -208,7 +272,8 @@ function formatUsageWindowPart({
   alignLabels?: boolean;
   usageValueMode?: UsageValueMode;
 }): string {
-  const usageDisplay = formatUsagePercent(percent, colors, usageValueMode);
+  const waterline = computeWaterlinePercent(resetAt, windowMs);
+  const usageDisplay = formatUsagePercent(percent, colors, usageValueMode, waterline);
   const reset = formatWindowTime(resetAt, windowMs, timeFormat);
   const styledLabel = labelKey
     ? progressLabel(labelKey, colors, alignLabels)
@@ -224,8 +289,8 @@ function formatUsageWindowPart({
 
   if (usageBarEnabled) {
     const body = resetSuffix
-      ? `${quotaBar(percent ?? 0, barWidth, colors)} ${usageDisplay} ${resetSuffix}`
-      : `${quotaBar(percent ?? 0, barWidth, colors)} ${usageDisplay}`;
+      ? `${quotaBarWithWaterline(percent ?? 0, waterline, barWidth, colors)} ${usageDisplay} ${resetSuffix}`
+      : `${quotaBarWithWaterline(percent ?? 0, waterline, barWidth, colors)} ${usageDisplay}`;
     return forceLabel ? `${styledLabel} ${body}` : body;
   }
 
@@ -289,4 +354,19 @@ function formatElapsedWindow(resetAt: Date | null, windowMs: number): string {
   const rawElapsed = ((Date.now() - windowStart) / windowMs) * 100;
   const elapsed = Math.max(0, Math.min(100, Math.round(rawElapsed)));
   return `${elapsed}% elapsed`;
+}
+
+/**
+ * Public entrypoint. Delegates to computeUsageLine for the body, then prepends
+ * the plan tier label (e.g. "(max)") when the usage data carries one. This is
+ * populated only by the BigModel usage source; stdin/external sources leave
+ * tierLabel unset, so this is a no-op for them.
+ */
+export function renderUsageLine(
+  ctx: RenderContext,
+  alignLabels = false,
+): string | null {
+  const result = computeUsageLine(ctx, alignLabels);
+  const tierLabel = ctx.usageData?.tierLabel ?? null;
+  return result && tierLabel ? `(${tierLabel}) ${result}` : result;
 }

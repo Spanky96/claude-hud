@@ -76,6 +76,7 @@ export interface UsageData {
     fiveHourResetAt: Date | null;
     sevenDayResetAt: Date | null;
     balanceLabel?: string | null;
+    tierLabel?: string | null;
 }
 export interface ExternalUsageSnapshot {
     five_hour?: {

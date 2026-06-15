@@ -10,6 +10,7 @@ import { getMemoryUsage } from "./memory.js";
 import { resolveEffortLevel } from "./effort.js";
 import { applyContextWindowFallback } from "./context-cache.js";
 import { getUsageFromExternalSnapshot, writeExternalUsageSnapshot } from "./external-usage.js";
+import { getUsageFromBigModel } from "./bigmodel-usage.js";
 import { setLanguage, t } from "./i18n/index.js";
 export { getUsageFromExternalSnapshot, writeExternalUsageSnapshot } from "./external-usage.js";
 import { fileURLToPath } from "node:url";
@@ -20,6 +21,7 @@ export async function main(overrides = {}) {
         getUsageFromStdin,
         getUsageFromExternalSnapshot,
         writeExternalUsageSnapshot,
+        getUsageFromBigModel,
         parseTranscript,
         countConfigs,
         getGitStatus,
@@ -70,6 +72,11 @@ export async function main(overrides = {}) {
         }
         if (shouldReadUsage) {
             usageData = stdinUsage;
+            if (!usageData) {
+                // BigModel (and other non-Anthropic backends) do not expose usage via
+                // stdin rate_limits — fetch it from the BigModel API when active.
+                usageData = await deps.getUsageFromBigModel(deps.now());
+            }
             if (!usageData) {
                 usageData = deps.getUsageFromExternalSnapshot(config, deps.now());
             }

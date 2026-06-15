@@ -1,7 +1,7 @@
 import { isLimitReached } from '../types.js';
 import { getContextPercent, getBufferedPercent, getModelName, formatModelName, getProviderLabel, getTotalTokens, shouldHideUsage } from '../stdin.js';
 import { getOutputSpeed } from '../speed-tracker.js';
-import { coloredBar, critical, git as gitColor, gitBranch as gitBranchColor, label, model as modelColor, project as projectColor, getContextColor, getQuotaColor, quotaBar, custom as customColor, RESET } from './colors.js';
+import { coloredBar, critical, git as gitColor, gitBranch as gitBranchColor, label, model as modelColor, project as projectColor, getContextColor, computeWaterlinePercent, getUsageColor, quotaBarWithWaterline, custom as customColor, RESET } from './colors.js';
 import { getAdaptiveBarWidth } from '../utils/terminal.js';
 import { renderCostEstimate } from './lines/cost.js';
 import { renderPromptCacheLine } from './lines/prompt-cache.js';
@@ -9,6 +9,7 @@ import { renderSessionTimeLine } from './lines/session-time.js';
 import { renderAdvisorLine } from './lines/advisor.js';
 import { t } from '../i18n/index.js';
 import { formatResetTime } from './format-reset-time.js';
+import { FIVE_HOUR_WINDOW_MS, SEVEN_DAY_WINDOW_MS } from '../constants.js';
 const DEBUG = process.env.DEBUG?.includes('claude-hud') || process.env.DEBUG === '*';
 /**
  * Renders the full session line (model + context bar + project + git + counts + usage + duration).
@@ -156,6 +157,7 @@ export function renderSessionLine(ctx) {
     }
     // Usage limits display (shown when enabled in config, respects usageThreshold)
     if (display?.showUsage !== false && ctx.usageData && !shouldHideUsage(ctx.stdin)) {
+        const usageStartIndex = parts.length;
         const usageCompact = display?.usageCompact ?? false;
         const showResetLabel = display?.showResetLabel ?? true;
         const usageValueMode = display?.usageValue ?? 'percent';
@@ -185,11 +187,11 @@ export function renderSessionLine(ctx) {
                 const usageBarEnabled = display?.usageBarEnabled ?? true;
                 if (usageCompact) {
                     const fiveHourPart = fiveHour !== null
-                        ? formatCompactWindowPart('5h', fiveHour, ctx.usageData.fiveHourResetAt, timeFormat, colors, usageValueMode)
+                        ? formatCompactWindowPart('5h', fiveHour, ctx.usageData.fiveHourResetAt, FIVE_HOUR_WINDOW_MS, timeFormat, colors, usageValueMode)
                         : null;
                     const sevenDayThreshold = display?.sevenDayThreshold ?? 80;
                     const sevenDayPart = (sevenDay !== null && (fiveHour === null || sevenDay >= sevenDayThreshold))
-                        ? formatCompactWindowPart('7d', sevenDay, ctx.usageData.sevenDayResetAt, timeFormat, colors, usageValueMode)
+                        ? formatCompactWindowPart('7d', sevenDay, ctx.usageData.sevenDayResetAt, SEVEN_DAY_WINDOW_MS, timeFormat, colors, usageValueMode)
                         : null;
                     if (fiveHourPart && sevenDayPart) {
                         parts.push(fiveHourPart);
@@ -207,6 +209,7 @@ export function renderSessionLine(ctx) {
                         label: t('label.weekly'),
                         percent: sevenDay,
                         resetAt: ctx.usageData.sevenDayResetAt,
+                        windowMs: SEVEN_DAY_WINDOW_MS,
                         colors,
                         usageBarEnabled,
                         barWidth,
@@ -222,6 +225,7 @@ export function renderSessionLine(ctx) {
                         label: '5h',
                         percent: fiveHour,
                         resetAt: ctx.usageData.fiveHourResetAt,
+                        windowMs: FIVE_HOUR_WINDOW_MS,
                         colors,
                         usageBarEnabled,
                         barWidth,
@@ -235,6 +239,7 @@ export function renderSessionLine(ctx) {
                             label: t('label.weekly'),
                             percent: sevenDay,
                             resetAt: ctx.usageData.sevenDayResetAt,
+                            windowMs: SEVEN_DAY_WINDOW_MS,
                             colors,
                             usageBarEnabled,
                             barWidth,
@@ -259,6 +264,11 @@ export function renderSessionLine(ctx) {
             else {
                 parts.push(ctx.usageData.balanceLabel);
             }
+        }
+        // Prepend the plan tier label (e.g. "(max)") at the head of the usage
+        // segment — only when at least one usage part was actually added.
+        if (ctx.usageData.tierLabel && parts.length > usageStartIndex) {
+            parts.splice(usageStartIndex, 0, label(`(${ctx.usageData.tierLabel})`, colors));
         }
     }
     // Session token usage (cumulative)
@@ -350,24 +360,26 @@ function formatContextValue(ctx, percent, mode) {
     }
     return `${percent}%`;
 }
-function formatCompactWindowPart(windowLabel, percent, resetAt, timeFormat, colors, usageValueMode = 'percent') {
-    const usageDisplay = formatUsagePercent(percent, colors, usageValueMode);
+function formatCompactWindowPart(windowLabel, percent, resetAt, windowMs, timeFormat, colors, usageValueMode = 'percent') {
+    const waterline = computeWaterlinePercent(resetAt, windowMs);
+    const usageDisplay = formatUsagePercent(percent, colors, usageValueMode, waterline);
     const reset = formatResetTime(resetAt, timeFormat);
     const styledLabel = label(`${windowLabel}:`, colors);
     return reset
         ? `${styledLabel} ${usageDisplay} ${label(`(${reset})`, colors)}`
         : `${styledLabel} ${usageDisplay}`;
 }
-function formatUsagePercent(percent, colors, mode = 'percent') {
+function formatUsagePercent(percent, colors, mode = 'percent', waterline = null) {
     if (percent === null) {
         return label('--', colors);
     }
-    const color = getQuotaColor(percent, colors);
+    const color = getUsageColor(percent, waterline, colors);
     const displayPercent = mode === 'remaining' ? Math.max(0, 100 - percent) : percent;
     return `${color}${displayPercent}%${RESET}`;
 }
-function formatUsageWindowPart({ label: windowLabel, percent, resetAt, colors, usageBarEnabled, barWidth, timeFormat = 'relative', showResetLabel, forceLabel = false, usageValueMode = 'percent', }) {
-    const usageDisplay = formatUsagePercent(percent, colors, usageValueMode);
+function formatUsageWindowPart({ label: windowLabel, percent, resetAt, windowMs, colors, usageBarEnabled, barWidth, timeFormat = 'relative', showResetLabel, forceLabel = false, usageValueMode = 'percent', }) {
+    const waterline = computeWaterlinePercent(resetAt, windowMs);
+    const usageDisplay = formatUsagePercent(percent, colors, usageValueMode, waterline);
     const reset = formatResetTime(resetAt, timeFormat);
     const styledLabel = label(windowLabel, colors);
     // "resets in X" for relative/both; "resets X" for absolute (avoids "resets in at 14:30")
@@ -379,8 +391,8 @@ function formatUsageWindowPart({ label: windowLabel, percent, resetAt, colors, u
             ? (reset ? `${reset} / ${windowLabel}` : null)
             : (reset ? (showResetLabel ? `${t(resetsKey)} ${reset}` : reset) : null);
         const body = barReset
-            ? `${quotaBar(percent ?? 0, barWidth, colors)} ${usageDisplay} (${barReset})`
-            : `${quotaBar(percent ?? 0, barWidth, colors)} ${usageDisplay}`;
+            ? `${quotaBarWithWaterline(percent ?? 0, waterline, barWidth, colors)} ${usageDisplay} (${barReset})`
+            : `${quotaBarWithWaterline(percent ?? 0, waterline, barWidth, colors)} ${usageDisplay}`;
         return forceLabel ? `${styledLabel} ${body}` : body;
     }
     const resetSuffix = reset

@@ -10,6 +10,7 @@ import { getMemoryUsage } from "./memory.js";
 import { resolveEffortLevel } from "./effort.js";
 import { applyContextWindowFallback } from "./context-cache.js";
 import { getUsageFromExternalSnapshot, writeExternalUsageSnapshot } from "./external-usage.js";
+import { getUsageFromBigModel } from "./bigmodel-usage.js";
 import { setLanguage, t } from "./i18n/index.js";
 import type { RenderContext } from "./types.js";
 
@@ -22,6 +23,7 @@ export type MainDeps = {
   getUsageFromStdin: typeof getUsageFromStdin;
   getUsageFromExternalSnapshot: typeof getUsageFromExternalSnapshot;
   writeExternalUsageSnapshot: typeof writeExternalUsageSnapshot;
+  getUsageFromBigModel: typeof getUsageFromBigModel;
   parseTranscript: typeof parseTranscript;
   countConfigs: typeof countConfigs;
   getGitStatus: typeof getGitStatus;
@@ -42,6 +44,7 @@ export async function main(overrides: Partial<MainDeps> = {}): Promise<void> {
     getUsageFromStdin,
     getUsageFromExternalSnapshot,
     writeExternalUsageSnapshot,
+    getUsageFromBigModel,
     parseTranscript,
     countConfigs,
     getGitStatus,
@@ -102,6 +105,11 @@ export async function main(overrides: Partial<MainDeps> = {}): Promise<void> {
 
     if (shouldReadUsage) {
       usageData = stdinUsage;
+      if (!usageData) {
+        // BigModel (and other non-Anthropic backends) do not expose usage via
+        // stdin rate_limits — fetch it from the BigModel API when active.
+        usageData = await deps.getUsageFromBigModel(deps.now());
+      }
       if (!usageData) {
         usageData = deps.getUsageFromExternalSnapshot(config, deps.now());
       } else if (config.display.externalUsagePath) {

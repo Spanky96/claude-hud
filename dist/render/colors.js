@@ -128,4 +128,65 @@ export function coloredBar(percent, width = 10, colors, thresholds) {
     const emptyChar = colors?.barEmpty ?? '░';
     return `${color}${filledChar.repeat(filled)}${DIM}${emptyChar.repeat(empty)}${RESET}`;
 }
+// Waterline indicator — a solid triangle rendered on the line BELOW the bar,
+// pointing up at the steady-burn position. Drawn outside the bar cells so it
+// never hits the per-cell gap that bar-internal markers do. Bold magenta stays
+// legible on both light and dark themes.
+export const WATERLINE_TRIANGLE = '▲';
+export const WATERLINE_TRIANGLE_ANSI = '\x1b[1;35m';
+/**
+ * The "expected" usage percent based on how much of the window has elapsed —
+ * i.e. a steady-burn pace. If the 5h window has 1h left, the waterline is 80%.
+ * Returns null when resetAt is missing, invalid, or outside the window.
+ */
+export function computeWaterlinePercent(resetAt, windowMs, now = Date.now()) {
+    if (!resetAt || !Number.isFinite(windowMs) || windowMs <= 0)
+        return null;
+    const resetMs = resetAt.getTime();
+    if (!Number.isFinite(resetMs))
+        return null;
+    const remainingMs = resetMs - now;
+    if (remainingMs <= 0 || remainingMs >= windowMs)
+        return null;
+    const elapsedMs = windowMs - remainingMs;
+    return Math.min(100, Math.max(0, (elapsedMs / windowMs) * 100));
+}
+/**
+ * Usage color driven by actual usage vs the time-based waterline:
+ *   - below waterline        → usage (blue): burning slower than time, comfortable
+ *   - ≥ waterline, small     → warning (yellow): burning faster than time
+ *   - ≥ waterline AND (overshoot ≥ 20pt OR absolute ≥ 90) → critical (red)
+ * Falls back to absolute getQuotaColor when no waterline is available.
+ */
+export function getUsageColor(percent, waterline, colors) {
+    if (waterline === null || !Number.isFinite(waterline)) {
+        return getQuotaColor(percent, colors);
+    }
+    const safePercent = Number.isFinite(percent) ? Math.min(100, Math.max(0, percent)) : 0;
+    if (safePercent >= waterline) {
+        if (safePercent - waterline >= 20 || safePercent >= 90) {
+            return resolveAnsi(colors?.critical, RED);
+        }
+        return resolveAnsi(colors?.warning, YELLOW);
+    }
+    return resolveAnsi(colors?.usage, BRIGHT_BLUE);
+}
+/**
+ * Usage progress bar with an optional waterline marker at the steady-burn
+ * position, so the eye sees "where usage should be now" vs where it is.
+ * Marker takes precedence over the filled/empty cell at its column. Falls back
+ * to a plain quotaBar when there is no waterline.
+ */
+export function quotaBarWithWaterline(percent, waterline, width = 10, colors) {
+    const safeWidth = Number.isFinite(width) ? Math.max(0, Math.round(width)) : 0;
+    const safePercent = Number.isFinite(percent) ? Math.min(100, Math.max(0, percent)) : 0;
+    const filledChar = colors?.barFilled ?? '█';
+    const emptyChar = colors?.barEmpty ?? '░';
+    // Bar fill is tinted by actual usage vs the time waterline (blue/yellow/red).
+    // The waterline *position* is marked by a triangle on the line below the bar.
+    const color = getUsageColor(safePercent, waterline, colors);
+    const filled = Math.round((safePercent / 100) * safeWidth);
+    const empty = safeWidth - filled;
+    return `${color}${filledChar.repeat(filled)}${DIM}${emptyChar.repeat(empty)}${RESET}`;
+}
 //# sourceMappingURL=colors.js.map

@@ -434,6 +434,27 @@ function renderCompact(ctx: RenderContext): string[] {
   return lines;
 }
 
+/**
+ * After merging segments with ' │ ', trailing sub-lines (e.g. the usage
+ * waterline triangle on its own line) still carry indentation figured as if
+ * their segment began at column 0. Re-indent them to sit under the last merged
+ * segment by prepending the combined visual width of all preceding segments
+ * and their ' │ ' separators.
+ */
+function reindentTrailingSublines(
+  combined: string,
+  renderedGroupLines: Array<{ element: HudElement; line: string }>,
+): string {
+  const subLines = combined.split('\n');
+  if (subLines.length <= 1) return combined;
+  const beforeLast = renderedGroupLines
+    .slice(0, -1)
+    .map(({ line }) => line.split('\n')[0])
+    .join(' │ ');
+  const pad = visualLength(beforeLast) + visualLength(' │ ');
+  return subLines[0] + '\n' + subLines.slice(1).map(rest => ' '.repeat(pad) + rest).join('\n');
+}
+
 function renderExpanded(ctx: RenderContext, terminalWidth: number | null = null): Array<{ line: string; isActivity: boolean }> {
   const elementOrder = ctx.config?.elementOrder ?? DEFAULT_ELEMENT_ORDER;
   const mergeGroups = ctx.config?.display?.mergeGroups ?? DEFAULT_MERGE_GROUPS;
@@ -470,11 +491,13 @@ function renderExpanded(ctx: RenderContext, terminalWidth: number | null = null)
         if (renderedGroupLines.length > 1) {
           const combinedLine = renderedGroupLines.map(({ line }) => line).join(' │ ');
           const widthIsReal = terminalWidth !== UNKNOWN_TERMINAL_WIDTH;
-          const canCombine = !widthIsReal || visualLength(combinedLine) <= terminalWidth;
+          // Width check uses only the first physical line — trailing sub-lines
+          // (e.g. the usage waterline triangle) must not block merging.
+          const canCombine = !widthIsReal || visualLength(combinedLine.split('\n')[0]) <= terminalWidth;
 
           if (canCombine) {
             lines.push({
-              line: combinedLine,
+              line: reindentTrailingSublines(combinedLine, renderedGroupLines),
               isActivity: renderedGroupLines.some(({ element: groupedElement }) => ACTIVITY_ELEMENTS.has(groupedElement)),
             });
           } else {
